@@ -1,0 +1,457 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/* =====================================================
+   🧍 USERS & AUTHENTICATION
+===================================================== */
+model User {
+  id              String    @id @default(uuid())
+  username        String    @unique
+  email           String    @unique
+  passwordHash    String
+  profileImage    String?
+  
+  // Progression tracking
+  totalXP         Int       @default(0)      // ✅ Lifetime XP (never resets)
+  lifetimeStars   Int       @default(0)      // ✅ ADDED: Total stars ever earned
+  currentLevelId  String?
+  currentUnitId   String?
+  
+  // Gamification
+  streakDays      Int       @default(0)
+  lastLoginAt     DateTime?
+  isPremium       Boolean   @default(false)
+  
+  // Lives system (Duolingo-style)
+  livesRemaining  Int       @default(5)
+  livesResetAt    DateTime? @default(now())  // ✅ CHANGED: Track when lives refill
+  
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Relations
+  currentLevel    Level?          @relation("UserCurrentLevel", fields: [currentLevelId], references: [id])
+  levelProgress   LevelProgress[]
+  unitProgress    UnitProgress[]
+  quizAttempts    QuizAttempt[]
+  examAttempts    ExamAttempt[]
+  powerUps        UserPowerUp[]
+  badges          UserBadge[]
+  events          UserEvent[]
+
+  @@index([email])
+  @@index([username])
+}
+
+/* =====================================================
+   🏝️ LEVELS (Islands)
+===================================================== */
+model Level {
+  id              String    @id @default(uuid())
+  title           String
+  description     String
+  islandName      String
+  imageUrl        String?
+  order           Int       @unique
+  
+  isLocked        Boolean   @default(true)
+  requiredStars   Int       @default(0)
+  completionXP    Int       @default(100)
+  
+  difficulty      String
+  isSpecial       Boolean   @default(false)  // ✅ For event islands
+  isEventIsland   Boolean   @default(false)  // ✅ ADDED: Mark event islands
+  eventId         String?   @unique          // ✅ ADDED: Link to event
+
+  createdAt       DateTime  @default(now())
+
+  // Relations
+  units           Unit[]
+  bridge          Bridge?
+  exam            Exam?
+  levelProgress   LevelProgress[]
+  users           User[]    @relation("UserCurrentLevel")
+  event           Event?    @relation("EventIsland", fields: [eventId], references: [id])
+  eventLevels     Event[]   @relation("EventLevels")
+
+  @@index([order])
+  @@index([eventId])
+}
+
+/* =====================================================
+   📚 UNITS
+===================================================== */
+model Unit {
+  id              String    @id @default(uuid())
+  levelId         String
+  title           String
+  description     String
+  order           Int
+  
+  isLocked        Boolean   @default(true)
+  maxStars        Int       @default(3)
+  baseXP          Int       @default(15)     // ✅ Fixed XP per unit
+  iconUrl         String?
+  createdAt       DateTime  @default(now())
+
+  // Relations
+  level           Level           @relation(fields: [levelId], references: [id], onDelete: Cascade)
+  quizzes         Quiz[]
+  unitProgress    UnitProgress[]
+
+  @@unique([levelId, order])
+  @@index([levelId])
+}
+
+/* =====================================================
+   ❓ QUIZZES
+===================================================== */
+model Quiz {
+  id              String    @id @default(uuid())
+  unitId          String
+  title           String?
+  order           Int
+  
+  questionCount   Int       @default(4)
+  passingScore    Int       @default(75)
+  allowHints      Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+
+  // Relations
+  unit            Unit            @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  questions       Question[]
+  attempts        QuizAttempt[]
+
+  @@unique([unitId, order])
+  @@index([unitId])
+}
+
+/* =====================================================
+   🎯 QUESTIONS
+===================================================== */
+model Question {
+  id              String    @id @default(uuid())
+  quizId          String?
+  examId          String?
+  
+  questionType    String    // MULTIPLE_CHOICE, FILL_BLANK, LISTEN_TYPE, etc.
+  prompt          String
+  promptAudio     String?
+  promptImage     String?
+  
+  optionA         String?
+  optionB         String?
+  optionC         String?
+  optionD         String?
+  
+  correctAnswer   String
+  hint            String?
+  explanation     String?
+  
+  order           Int
+  points          Int       @default(10)
+  difficultyLevel String    @default("medium")
+  
+  // ✅ ADDED: Track which topics this question covers
+  topics          String[]  @default([])  // e.g., ["vowels", "consonants"]
+  
+  createdAt       DateTime  @default(now())
+
+  // Relations
+  quiz            Quiz?     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  exam            Exam?     @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  @@index([quizId])
+  @@index([examId])
+}
+
+/* =====================================================
+   🌉 BRIDGE
+===================================================== */
+model Bridge {
+  id              String    @id @default(uuid())
+  levelId         String    @unique
+  
+  requiredStars   Int       @default(30)
+  title           String    @default("Bridge Checkpoint")
+  description     String
+  imageUrl        String?
+  createdAt       DateTime  @default(now())
+
+  // Relations
+  level           Level     @relation(fields: [levelId], references: [id], onDelete: Cascade)
+}
+
+/* =====================================================
+   📝 EXAM
+===================================================== */
+model Exam {
+  id              String    @id @default(uuid())
+  levelId         String    @unique
+  title           String
+  description     String
+  
+  totalQuestions  Int       @default(10)
+  passingScore    Int       @default(70)
+  timeLimit       Int?
+  allowHints      Boolean   @default(false)
+  passXP          Int       @default(100)
+  failStarPenalty Int       @default(10)     // ✅ ADDED: Explicit penalty
+  
+  createdAt       DateTime  @default(now())
+
+  // Relations
+  level           Level           @relation(fields: [levelId], references: [id], onDelete: Cascade)
+  questions       Question[]
+  attempts        ExamAttempt[]
+}
+
+/* =====================================================
+   📊 LEVEL PROGRESS
+===================================================== */
+model LevelProgress {
+  id              String    @id @default(uuid())
+  userId          String
+  levelId         String
+  
+  isUnlocked      Boolean   @default(false)
+  isCompleted     Boolean   @default(false)
+  
+  currentStars    Int       @default(0)      // ✅ RENAMED: Resets on exam pass
+  totalXPEarned   Int       @default(0)
+  unitsCompleted  Int       @default(0)
+  totalUnits      Int       @default(0)
+  
+  // ✅ ADDED: Exam tracking
+  examAttempts    Int       @default(0)
+  examPassed      Boolean   @default(false)
+  
+  startedAt       DateTime  @default(now())
+  completedAt     DateTime?
+
+  // Relations
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  level           Level     @relation(fields: [levelId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, levelId])
+  @@index([userId, levelId])
+}
+
+/* =====================================================
+   📊 UNIT PROGRESS
+===================================================== */
+model UnitProgress {
+  id              String    @id @default(uuid())
+  userId          String
+  unitId          String
+  
+  isUnlocked      Boolean   @default(false)
+  isCompleted     Boolean   @default(false)
+  
+  starsEarned     Int       @default(0)      // ✅ Gets replaced on replay
+  xpEarned        Int       @default(0)
+  bestScore       Int       @default(0)
+  attempts        Int       @default(0)
+  
+  isPracticeMode  Boolean   @default(false)  // ✅ ADDED: Track if replay
+  
+  lastAttemptAt   DateTime  @default(now())
+  completedAt     DateTime?
+
+  // Relations
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  unit            Unit      @relation(fields: [unitId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, unitId])
+  @@index([userId, unitId])
+}
+
+/* =====================================================
+   🎮 QUIZ ATTEMPT
+===================================================== */
+model QuizAttempt {
+  id              String    @id @default(uuid())
+  userId          String
+  quizId          String
+  
+  score           Int
+  percentage      Int
+  starsEarned     Int
+  xpEarned        Int
+  
+  totalQuestions  Int
+  correctAnswers  Int
+  wrongAnswers    Int
+  hintsUsed       Int       @default(0)
+  
+  isPracticeMode  Boolean   @default(false)  // ✅ ADDED: Replay flag
+  livesLost       Int       @default(0)      // ✅ ADDED: Track lives lost
+  
+  answers         Json?     // Store user answers
+  timeTaken       Int?
+  completedAt     DateTime  @default(now())
+
+  // Relations
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quiz            Quiz      @relation(fields: [quizId], references: [id], onDelete: Cascade)
+
+  @@index([userId, quizId])
+  @@index([completedAt])
+}
+
+/* =====================================================
+   📝 EXAM ATTEMPT
+===================================================== */
+model ExamAttempt {
+  id              String    @id @default(uuid())
+  userId          String
+  examId          String
+  
+  score           Int
+  percentage      Int
+  passed          Boolean   @default(false)
+  
+  totalQuestions  Int
+  correctAnswers  Int
+  wrongAnswers    Int
+  
+  xpEarned        Int       @default(0)
+  starsDeducted   Int       @default(0)
+  livesLost       Int       @default(0)      // ✅ ADDED
+  
+  // ✅ ADDED: Track weak areas
+  weakTopics      String[]  @default([])     // Topics user got wrong
+  
+  answers         Json?
+  timeTaken       Int?
+  completedAt     DateTime  @default(now())
+
+  // Relations
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  exam            Exam      @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  @@index([userId, examId])
+  @@index([completedAt])
+}
+
+/* =====================================================
+   ⚡ POWER-UPS
+===================================================== */
+model PowerUp {
+  id              String    @id @default(uuid())
+  name            String    @unique
+  description     String
+  iconUrl         String?
+  type            String    // HINT_50_50, SKIP_QUESTION, FREEZE_STREAK, etc.
+  
+  freeUserLimit   Int       @default(3)      // ✅ Per day
+  premiumUnlimited Boolean  @default(false)
+  createdAt       DateTime  @default(now())
+
+  // Relations
+  userPowerUps    UserPowerUp[]
+}
+
+model UserPowerUp {
+  id              String    @id @default(uuid())
+  userId          String
+  powerUpId       String
+  
+  remainingUses   Int
+  lastUsedAt      DateTime?
+  resetsAt        DateTime  @default(now())  // ✅ Daily reset (24h from first use)
+
+  // Relations
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  powerUp         PowerUp   @relation(fields: [powerUpId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, powerUpId])
+  @@index([userId, resetsAt])
+}
+
+/* =====================================================
+   🏆 BADGES
+===================================================== */
+model Badge {
+  id              String    @id @default(uuid())
+  name            String
+  description     String
+  iconUrl         String
+  condition       String
+  category        String
+  rarity          String    @default("common")
+  xpReward        Int       @default(0)
+  createdAt       DateTime  @default(now())
+
+  // Relations
+  users           UserBadge[]
+}
+
+model UserBadge {
+  id              String    @id @default(uuid())
+  userId          String
+  badgeId         String
+  earnedAt        DateTime  @default(now())
+
+  // Relations
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badge           Badge     @relation(fields: [badgeId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, badgeId])
+  @@index([userId, earnedAt])
+}
+
+/* =====================================================
+   🎉 EVENTS (Separate Islands)
+===================================================== */
+model Event {
+  id              String    @id @default(uuid())
+  title           String
+  description     String
+  startDate       DateTime
+  endDate         DateTime
+  isActive        Boolean   @default(true)
+  bannerUrl       String?
+  
+  // ✅ ADDED: Event island reference
+  islandId        String?   @unique          // Link to special event island
+  
+  rewardXP        Int       @default(0)
+  rewardBadgeId   String?
+  createdAt       DateTime  @default(now())
+
+  // Relations
+  eventIsland     Level?    @relation("EventIsland")
+  eventLevels     Level[]   @relation("EventLevels")
+  participants    UserEvent[]
+
+  @@index([startDate, endDate, isActive])
+}
+
+model UserEvent {
+  id              String    @id @default(uuid())
+  userId          String
+  eventId         String
+  progress        Int       @default(0)
+  isCompleted     Boolean   @default(false)
+  joinedAt        DateTime  @default(now())
+
+  // Relations
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event           Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventId])
+  @@index([userId, eventId])
+}
